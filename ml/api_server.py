@@ -8,6 +8,8 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List, Optional
 from pydantic import BaseModel
+from job_data import JOB_LISTINGS
+
 import tempfile
 import os
 import json
@@ -209,6 +211,119 @@ async def match_resumes(
     except Exception as e:
         logger.error(f"Error processing resumes: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/analyze-student-resume")
+async def analyze_student_resume(file: UploadFile = File(...)):
+    """
+    Analyze a single student resume and return extracted features + matched jobs.
+    """
+    try:
+        if not file:
+            raise HTTPException(status_code=400, detail="No file uploaded")
+        
+        # Validate file type
+        file_ext = Path(file.filename).suffix.lower()
+        if file_ext not in ['.pdf', '.docx', '.doc']:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file format: {file.filename}"
+            )
+        
+        # Create temporary directory for uploaded file
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = os.path.join(temp_dir, f"resume{file_ext}")
+            
+            # Save uploaded file
+            with open(temp_path, "wb") as f:
+                content = await file.read()
+                f.write(content)
+            
+            # Step 1: Parse resume
+            text = parser.parse_resume(temp_path)
+            cleaned_text = parser.clean_text(text)
+            
+            if not cleaned_text:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Failed to extract text from resume"
+                )
+            
+            # Step 2: Extract features
+            features = extractor.extract_all_features(cleaned_text)
+            
+            # Step 3: Flatten all skills for job matching
+            all_skills = []
+            for category, skills in features['skills'].items():
+                all_skills.extend(skills)
+            
+            # Step 4: Load job listings (you'll need to import this)
+            # For now, we'll create a simple job matching algorithm
+            job_listings = load_job_listings()  # You need to implement this
+            
+            # Step 5: Match jobs
+            matched_jobs = match_jobs_with_skills(all_skills, job_listings)
+            
+            return {
+                "success": True,
+                "name": features['name'],
+                "all_skills": all_skills,
+                "skills_by_category": features['skills'],
+                "experience": features['experience'],
+                "education": features['education'],
+                "contact": features['contact'],
+                "matched_jobs": matched_jobs[:50],  # Top 50 matches
+                "total_skills": len(all_skills)
+            }
+    
+    except Exception as e:
+        logger.error(f"Error analyzing student resume: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+def load_job_listings():
+    return JOB_LISTINGS
+
+
+def match_jobs_with_skills(user_skills, job_listings):
+    """Match user skills with job listings"""
+    user_skills_lower = [s.lower() for s in user_skills]
+    
+    scored_jobs = []
+    for job in job_listings:
+        job_skills = [s.lower() for s in job.get('skills', [])]
+        
+        # Find matching skills
+        matching_skills = [
+            skill for skill in job_skills
+            if any(user_skill in skill or skill in user_skill 
+                   for user_skill in user_skills_lower)
+        ]
+        
+        # Find missing skills
+        missing_skills = [
+            skill for skill in job_skills
+            if not any(user_skill in skill or skill in user_skill 
+                      for user_skill in user_skills_lower)
+        ]
+        
+        # Calculate score
+        if len(job_skills) > 0:
+            calculated_score = round((len(matching_skills) / len(job_skills)) * 100)
+        else:
+            calculated_score = 0
+        
+        if calculated_score > 0:  # Only include jobs with some match
+            scored_jobs.append({
+                **job,
+                'calculatedScore': calculated_score,
+                'matchingSkills': matching_skills,
+                'missingSkills': missing_skills
+            })
+    
+    # Sort by score descending
+    scored_jobs.sort(key=lambda x: x['calculatedScore'], reverse=True)
+    return scored_jobs
 
 
 @app.post("/api/parse-single-resume")

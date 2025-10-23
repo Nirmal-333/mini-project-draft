@@ -103,6 +103,42 @@ async function startServer() {
   `);
   console.log('✅ Ensured candidates table exists with candidate_name field');
 
+  // Add after the candidates table creation
+await pool.query(`
+  CREATE TABLE IF NOT EXISTS student_resumes (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    filename VARCHAR(255) NOT NULL,
+    candidate_name VARCHAR(255),
+    extracted_skills TEXT,
+    experience_years INT DEFAULT 0,
+    education_level INT DEFAULT 0,
+    analysis_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )
+`);
+console.log('✅ Ensured student_resumes table exists');
+
+await pool.query(`
+  CREATE TABLE IF NOT EXISTS student_job_matches (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    resume_id INT NOT NULL,
+    user_id INT NOT NULL,
+    job_id INT NOT NULL,
+    job_title VARCHAR(255) NOT NULL,
+    company VARCHAR(255),
+    location VARCHAR(255),
+    salary VARCHAR(100),
+    match_score DECIMAL(5,2),
+    matching_skills TEXT,
+    missing_skills TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (resume_id) REFERENCES student_resumes(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )
+`);
+console.log('✅ Ensured student_job_matches table exists');
+
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
   });
@@ -424,6 +460,166 @@ app.get('/api/dashboard-stats', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error('Dashboard stats error:', error);
+    return res.status(500).json({ message: 'Internal server error' });
+  }
+});
+// ✅ NEW: Student resume upload and analysis endpoint
+app.post('/api/analyze-student-resume', authenticateToken, upload.single('file'), async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const file = req.file;
+
+    console.log('📁 Received student resume:', file?.originalname);
+
+    if (!file) {
+      return res.status(400).json({ message: 'Please upload a resume file' });
+    }
+
+    // Prepare data for ML API
+    const formData = new FormData();
+    const fileBuffer = fs.readFileSync(file.path);
+    formData.append('file', fileBuffer, {
+      filename: file.originalname,
+      contentType: file.mimetype
+    });
+
+    // Call ML API for student analysis
+    console.log('🚀 Calling ML API for student resume analysis');
+    const mlResponse = await fetch(`${ML_API_URL}/api/analyze-student-resume`, {
+      method: 'POST',
+      body: formData,
+      headers: formData.getHeaders()
+    });
+
+    if (!mlResponse.ok) {
+      const errorText = await mlResponse.text();
+      console.error('❌ ML API error:', errorText);
+      throw new Error(`ML API error: ${mlResponse.statusText}`);
+    }
+
+    const analysisResult = await mlResponse.json();
+    console.log('✅ Analysis received:', analysisResult);
+
+    // Save to database - Create student_resumes table entry
+    const [resumeResult] = await pool.query(
+      `INSERT INTO student_resumes (user_id, filename, candidate_name, extracted_skills, experience_years, education_level, analysis_date) 
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [
+        userId,
+        file.originalname,
+        analysisResult.name || 'Unknown',
+        JSON.stringify(analysisResult.all_skills || []),
+        analysisResult.experience?.years || 0,
+        analysisResult.education?.highest_level || 0
+      ]
+    );
+
+    const resumeId = resumeResult.insertId;
+
+    // Save matched jobs to database
+    if (analysisResult.matched_jobs && analysisResult.matched_jobs.length > 0) {
+      for (const job of analysisResult.matched_jobs.slice(0, 50)) {
+        await pool.query(
+          `INSERT INTO student_job_matches (resume_id, user_id, job_id, job_title, company, location, salary, match_score, matching_skills, missing_skills) 
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            resumeId,
+            userId,
+            job.id,
+            job.title,
+            job.company,
+            job.location,
+            job.salary,
+            job.calculatedScore || job.matchScore,
+            JSON.stringify(job.matchingSkills || []),
+            JSON.stringify(job.missingSkills || [])
+          ]
+        );
+      }
+    }
+
+    // Clean up uploaded file
+    try {
+      fs.unlinkSync(file.path);
+    } catch (err) {
+      console.error('Error deleting file:', err);
+    }
+
+    console.log('✅ Successfully saved student resume analysis');
+
+    return res.json({
+      success: true,
+      resumeId: resumeId,
+      analysis: analysisResult
+    });
+
+  } catch (error) {
+    console.error('❌ Analyze student resume error:', error);
+    if (req.file) {
+      try {
+        fs.unlinkSync(req.file.path);
+      } catch (err) {}
+    }
+    return res.status(500).json({ message: 'Error analyzing resume', error: error.message });
+  }
+});
+
+// ✅ NEW: Get student's resume history
+app.get('/api/student-resume-history', authenticateToken, async (req, res) => {
+  try {
+    const { userId } = req.user;
+    
+    const [resumes] = await pool.query(
+      `SELECT id, filename, candidate_name, extracted_skills, experience_years, education_level, analysis_date 
+       FROM student_resumes 
+       WHERE user_id = ? 
+       ORDER BY analysis_date DESC`,
+      [userId]
+    );
+
+    return res.json(resumes.map(r => ({
+      ...r,
+      extracted_skills: JSON.parse(r.extracted_skills)
+    })));
+  } catch (error) {
+    console.error('Error fetching student resume history:', error);
+    return res.status(500).json({ message: 'Database error' });
+  }
+});
+
+// ✅ NEW: Get matched jobs for a student resume
+app.get('/api/student-matched-jobs/:resumeId', authenticateToken, async (req, res) => {
+  try {
+    const { userId } = req.user;
+    const { resumeId } = req.params;
+
+    // Verify resume belongs to user
+    const [resumes] = await pool.query(
+      'SELECT * FROM student_resumes WHERE id = ? AND user_id = ?',
+      [resumeId, userId]
+    );
+
+    if (resumes.length === 0) {
+      return res.status(404).json({ message: 'Resume not found' });
+    }
+
+    const [jobs] = await pool.query(
+      `SELECT * FROM student_job_matches 
+       WHERE resume_id = ? 
+       ORDER BY match_score DESC`,
+      [resumeId]
+    );
+
+    return res.json({
+      resume: resumes[0],
+      matched_jobs: jobs.map(j => ({
+        ...j,
+        matching_skills: JSON.parse(j.matching_skills),
+        missing_skills: JSON.parse(j.missing_skills)
+      }))
+    });
+  } catch (error) {
+    console.error('Get student matched jobs error:', error);
     return res.status(500).json({ message: 'Internal server error' });
   }
 });

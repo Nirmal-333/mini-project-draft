@@ -116,6 +116,56 @@ export const resumeAPI = {
   },
 };
 
+// Add to the existing file, after resumeAPI
+
+// Student Resume API
+export const studentResumeAPI = {
+  analyzeResume: async (file) => {
+    const token = getAuthToken();
+    if (!token) throw new Error('No auth token');
+    
+    const formData = new FormData();
+    formData.append('file', file);
+    
+    const response = await fetch(`${API_BASE_URL}/api/analyze-student-resume`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+      },
+      body: formData,
+    });
+    
+    return handleResponse(response);
+  },
+
+  getResumeHistory: async () => {
+    const token = getAuthToken();
+    if (!token) throw new Error('No auth token');
+    
+    const response = await fetch(`${API_BASE_URL}/api/student-resume-history`, {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+      },
+    });
+    
+    return handleResponse(response);
+  },
+
+  getMatchedJobs: async (resumeId) => {
+    const token = getAuthToken();
+    if (!token) throw new Error('No auth token');
+    
+    const response = await fetch(`${API_BASE_URL}/api/student-matched-jobs/${resumeId}`, {
+      headers: {
+        'Authorization': `Bearer ${token}`,
+      },
+    });
+    
+    return handleResponse(response);
+  },
+};
+
+
 // Dashboard API calls
 export const dashboardAPI = {
   getStats: async () => {

@@ -8,6 +8,7 @@ import { dashboardAPI, resumeAPI, getCurrentUser } from '../services/api';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle } from 'lucide-react';
 import { jobListings } from '../data/jobListings';
+import { studentResumeAPI } from '../services/api';
 
 const colors = {
   primary: "#1976d2",
@@ -130,6 +131,11 @@ export default function Dashboard() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [openDropdowns, setOpenDropdowns] = useState({});
   const [matchedJobs, setMatchedJobs] = useState([]);
+  const [studentResumeFile, setStudentResumeFile] = useState(null);
+  const [isAnalyzingResume, setIsAnalyzingResume] = useState(false);
+  const [resumeAnalysisResult, setResumeAnalysisResult] = useState(null);
+  const [resumeHistory, setResumeHistory] = useState([]);
+  
 
 const toggleDropdown = (id) => {
   setOpenDropdowns((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -191,6 +197,13 @@ const toggleDropdown = (id) => {
     if (!isHR) {
       const topJobs = jobListings.sort((a, b) => b.matchScore - a.matchScore).slice(0, 200);
       setMatchedJobs(topJobs);
+    }
+  }, [isHR]);
+
+  // Add useEffect to load resume history
+  useEffect(() => {
+   if (!isHR) {
+      loadResumeHistory();
     }
   }, [isHR]);
 
@@ -354,7 +367,34 @@ const toggleDropdown = (id) => {
     return { top5: results.slice(0, 5), all: results };
   }
 
+
+
   // ---- Student actions ----
+
+  const loadResumeHistory = async () => {
+    try {
+      const history = await studentResumeAPI.getResumeHistory();
+      setResumeHistory(history);
+    } catch (error) {
+      console.error('Error loading resume history:', error);
+    }
+  };
+
+  const loadResumeJobs = async (resumeId) => {
+    try {
+      const data = await studentResumeAPI.getMatchedJobs(resumeId);
+      setMatchedJobs(data.matched_jobs || []);
+      setResumeAnalysisResult({
+        name: data.resume.candidate_name,
+        all_skills: JSON.parse(data.resume.extracted_skills),
+        experience: { years: data.resume.experience_years },
+        education: { highest_level: data.resume.education_level }
+      });
+    } catch (error) {
+      console.error('Error loading resume jobs:', error);
+    }
+  };
+
   const onStudentResume = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -366,6 +406,45 @@ const toggleDropdown = (id) => {
     } else {
       const result = analyzeStudent(studentSkills, file.name);
       setStudentResult(result);
+    }
+  };
+
+  
+  // Handler for resume upload
+  const handleStudentResumeUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const allowedTypes = ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/msword'];
+    if (!allowedTypes.includes(file.type)) {
+      alert('Please upload a PDF or DOCX file');
+      return;
+    }
+
+    setStudentResumeFile(file);
+    setIsAnalyzingResume(true);
+  
+    try {
+      const result = await studentResumeAPI.analyzeResume(file);
+    
+      setResumeAnalysisResult(result.analysis);
+    
+      // Update matched jobs
+      if (result.analysis.matched_jobs) {
+        setMatchedJobs(result.analysis.matched_jobs);
+      }
+    
+      // Reload history
+      await loadResumeHistory();
+    
+      // Show success message
+      alert(`✅ Resume analyzed successfully!\nName: ${result.analysis.name}\nSkills Found: ${result.analysis.total_skills}\nJobs Matched: ${result.analysis.matched_jobs?.length || 0}`);
+    
+    } catch (error) {
+      console.error('Error analyzing resume:', error);
+      alert('Failed to analyze resume. Please try again.');
+    } finally {
+      setIsAnalyzingResume(false);
     }
   };
 
@@ -629,149 +708,263 @@ const hrSkillDistribution = useMemo(() => {
             </motion.div>
           )}
 
-          {activeTab === 'tools' && !isHR && (
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
-              {/* Student Tools */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <Card>
-                  <h4 className="font-semibold text-gray-900 dark:text-white mb-3">Search Jobs by Skills</h4>
-                  <div className="space-y-3">
-                    <textarea value={studentSkills} onChange={(e) => setStudentSkills(e.target.value)} rows={4} className="w-full p-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500" placeholder="e.g. React, JavaScript, SQL, Python" />
-                    <button onClick={runStudentAnalysis} className="btn-primary">Analyze Skills</button>
-                  </div>
-                </Card>
-                <Card>
-                  <h4 className="font-semibold text-gray-900 dark:text-white mb-3">Upload Resume</h4>
-                  <label className="flex flex-col items-center justify-center w-full h-32 border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors">
-                    <Upload className="w-6 h-6 text-gray-500 mb-2" />
-                    <span className="text-sm text-gray-600 dark:text-gray-300">Click to upload (.pdf, .docx, .txt)</span>
-                    <input type="file" accept=".pdf,.doc,.docx,.txt" onChange={onStudentResume} className="hidden" />
-                  </label>
-                  {studentResumeName && (
-                    <div className="mt-3 text-sm text-gray-600 dark:text-gray-300 flex items-center">
-                      <FileText className="w-4 h-4 mr-2" /> {studentResumeName}
-                    </div>
-                  )}
-                </Card>
-              </div>
-
-              {studentResult && (
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                  <Card>
-                    <h4 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">Resume Score</h4>
-                    <div className="w-full h-56">
-                      <ResponsiveContainer>
-                        <RadialBarChart innerRadius="70%" outerRadius="100%" data={[{ name: 'Score', value: studentResult.matchScore, fill: '#22C55E' }]} startAngle={90} endAngle={-270}>
-                          <RadialBar minAngle={15} background clockWise dataKey="value" />
-                        </RadialBarChart>
-                      </ResponsiveContainer>
-                    </div>
-                    <div className={cn('mt-2 text-center text-2xl font-bold', getScoreColor(studentResult.matchScore))}>{studentResult.matchScore}%</div>
-                    <div className="text-center text-sm text-gray-500">Best Fit: {studentResult.bestRole}</div>
-                  </Card>
-                  <Card>
-                    <h4 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">Acquired Skills</h4>
-                    <div className="w-full h-56">
-                      <ResponsiveContainer>
-                        <RBChart data={studentAcquiredChart} layout="vertical" margin={{ left: 20 }}>
-                          <XAxis type="number" domain={[0, 100]} hide />
-                          <YAxis type="category" dataKey="name" width={100} tick={{ fill: '#9CA3AF' }} />
-                          <Tooltip />
-                          <Bar dataKey="value" fill="#22C55E" radius={[4,4,4,4]} />
-                        </RBChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </Card>
-                  <Card>
-                    <h4 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">Missing Skills (Gap to 100%)</h4>
-                    <div className="w-full h-56">
-                      <ResponsiveContainer>
-                        <RBChart data={studentGapsChart} layout="vertical" margin={{ left: 20 }}>
-                          <XAxis type="number" domain={[0, 100]} hide />
-                          <YAxis type="category" dataKey="name" width={120} tick={{ fill: '#9CA3AF' }} />
-                          <Tooltip />
-                          <Bar dataKey="value" fill="#F59E0B" radius={[4,4,4,4]} />
-                        </RBChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </Card>
-                </div>
-              )}
-
-              {studentResult && (
-  <Card>
-    <h5 className="font-medium text-gray-900 dark:text-white mb-3">
-      Top Matching Jobs ({matchedJobs.filter(j => j.calculatedScore > 0).length} found)
-    </h5>
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 max-h-[500px] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-300 dark:scrollbar-thumb-gray-600">
-      {matchedJobs
-        .filter(job => job.calculatedScore > 0)
-        .slice(0, 50) // Show top 50 matching jobs
-        .map((job, i) => (
-          <div key={i} className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 border border-gray-200 dark:border-gray-600">
-            <div className="flex items-start justify-between mb-2">
-              <div className="flex-1">
-                <h6 className="font-semibold text-gray-900 dark:text-white text-sm mb-1">
-                  {job.title}
-                </h6>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">
-                  <Building2 className="w-3 h-3 inline mr-1" />
-                  {job.company}
-                </p>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
-                  <MapPin className="w-3 h-3 inline mr-1" />
-                  {job.location}
-                </p>
-              </div>
-              <span className={cn('font-bold text-lg', getScoreColor(job.calculatedScore))}>
-                {job.calculatedScore}%
-              </span>
+        {activeTab === 'tools' && !isHR && (
+      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
+        {/* Student Tools */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Manual Skill Entry */}
+          <Card>
+            <h4 className="font-semibold text-gray-900 dark:text-white mb-3">
+              Search Jobs by Skills (Manual Entry)
+            </h4>
+          <div className="space-y-3">
+              <textarea
+                value={studentSkills}
+                onChange={(e) => setStudentSkills(e.target.value)}
+                rows={4}
+                className="w-full p-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500"
+                placeholder="e.g. React, JavaScript, SQL, Python, Node.js"
+              />
+              <button onClick={runStudentAnalysis} className="btn-primary w-full">
+                Analyze Skills Manually
+              </button>
             </div>
+          </Card>
 
-            {/* ✅ Matching Skills */}
-            {job.matchingSkills && job.matchingSkills.length > 0 && (
-              <div className="mb-2">
-                <p className="text-xs text-green-600 dark:text-green-400 font-medium mb-1">
-                  ✓ You have:
-                </p>
-                <div className="flex flex-wrap gap-1">
-                  {job.matchingSkills.slice(0, 3).map((s, j) => (
-                    <span key={j} className="px-2 py-0.5 bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 text-xs rounded">
-                      {s}
-                    </span>
-                  ))}
-                  {job.matchingSkills.length > 3 && (
-                    <span className="text-xs text-gray-500">+{job.matchingSkills.length - 3} more</span>
-                  )}
-                </div>
+          {/* Resume Upload */}
+          <Card>
+            <h4 className="font-semibold text-gray-900 dark:text-white mb-3">
+              Upload Resume (AI Analysis)
+            </h4>
+            <label className="flex flex-col items-center justify-center w-full h-32 border-2 border-dashed border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors">
+              <Upload className="w-6 h-6 text-gray-500 mb-2" />
+              <span className="text-sm text-gray-600 dark:text-gray-300">
+                {isAnalyzingResume ? 'Analyzing...' : 'Click to upload (.pdf, .docx)'}
+              </span>
+              <input
+                type="file"
+                accept=".pdf,.doc,.docx"
+                onChange={handleStudentResumeUpload}
+                disabled={isAnalyzingResume}
+                className="hidden"
+              />
+            </label>
+            {studentResumeFile && !isAnalyzingResume && (
+              <div className="mt-3 text-sm text-green-600 dark:text-green-400 flex items-center">
+                <FileText className="w-4 h-4 mr-2" />
+                ✅ {studentResumeFile.name}
               </div>
             )}
-
-            {/* ✅ Missing Skills */}
-            {job.missingSkills && job.missingSkills.length > 0 && (
-              <div>
-                <p className="text-xs text-red-600 dark:text-red-400 font-medium mb-1">
-                  ✗ Need to learn:
-                </p>
-                <div className="flex flex-wrap gap-1">
-                  {job.missingSkills.slice(0, 3).map((s, j) => (
-                    <span key={j} className="px-2 py-0.5 bg-red-100 text-red-700 dark:bg-red-900/20 dark:text-red-400 text-xs rounded">
-                      {s}
-                    </span>
-                  ))}
-                  {job.missingSkills.length > 3 && (
-                    <span className="text-xs text-gray-500">+{job.missingSkills.length - 3} more</span>
-                  )}
-                </div>
+            {isAnalyzingResume && (
+              <div className="mt-3 text-sm text-blue-600 dark:text-blue-400 flex items-center">
+                <div className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mr-2"></div>
+                Analyzing your resume...
               </div>
             )}
+          </Card>
+        </div>
+
+        {/* Resume History */}
+        {resumeHistory.length > 0 && (
+          <Card>
+            <h4 className="font-semibold text-gray-900 dark:text-white mb-4">
+              Your Resume History
+            </h4>
+            <div className="space-y-2">
+              {resumeHistory.map((resume, idx) => (
+                <div
+                  key={idx}
+                  onClick={() => loadResumeJobs(resume.id)}
+                  className="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-700 rounded-lg cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-600 transition"
+                >
+                  <div className="flex items-center space-x-3">
+                    <FileText className="w-5 h-5 text-blue-600" />
+                    <div>
+                      <p className="font-medium text-gray-900 dark:text-white">
+                        {resume.candidate_name || resume.filename}
+                      </p>
+                      <p className="text-xs text-gray-500 dark:text-gray-400">
+                        {new Date(resume.analysis_date).toLocaleDateString()} •{' '}
+                        {resume.extracted_skills.length} skills • {resume.experience_years} years exp
+                      </p>
+                    </div>
+                  </div>
+                  <button className="text-blue-600 dark:text-blue-400 text-sm hover:underline">
+                    View Matches →
+                  </button>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+
+        {/* Resume Analysis Results */}
+        {resumeAnalysisResult && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <Card>
+              <h4 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">
+                Resume Analysis
+              </h4>
+              <div className="space-y-3">
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Candidate Name</p>
+                  <p className="font-semibold text-gray-900 dark:text-white">
+                    {resumeAnalysisResult.name || 'Unknown'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Total Skills Found</p>
+                  <p className="font-semibold text-gray-900 dark:text-white">
+                    {resumeAnalysisResult.all_skills?.length || 0}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Experience</p>
+                  <p className="font-semibold text-gray-900 dark:text-white">
+                    {resumeAnalysisResult.experience?.years || 0} years
+                  </p>
+                </div>
+                <div>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">Education</p>
+                  <p className="font-semibold text-gray-900 dark:text-white">
+                    Level {resumeAnalysisResult.education?.highest_level || 0}
+                  </p>
+                </div>
+              </div>
+            </Card>
+
+            <Card>
+              <h4 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">
+                Extracted Skills
+              </h4>
+              <div className="max-h-64 overflow-y-auto">
+                <div className="flex flex-wrap gap-2">
+                  {resumeAnalysisResult.all_skills?.map((skill, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-1 bg-blue-100 dark:bg-blue-900/20 text-blue-800 dark:text-blue-400 text-xs rounded-md"
+                    >
+                      {skill}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </Card>
+
+            <Card>
+              <h4 className="text-lg font-semibold text-gray-900 dark:text-white mb-3">
+                Skills by Category
+              </h4>
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {resumeAnalysisResult.skills_by_category &&
+                  Object.entries(resumeAnalysisResult.skills_by_category).map(([category, skills]) => (
+                    <div key={category}>
+                      <p className="text-xs font-medium text-gray-600 dark:text-gray-400 uppercase mb-1">
+                        {category}
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {skills.map((skill, i) => (
+                          <span
+                            key={i}
+                            className="px-2 py-0.5 bg-green-100 dark:bg-green-900/20 text-green-700 dark:text-green-400 text-xs rounded"
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            </Card>
           </div>
-        ))}
-    </div>
-  </Card>
-)}
-            </motion.div>
-          )}
+        )}
+
+        {/* Matched Jobs Display - Same as before */}
+        {matchedJobs.length > 0 && (
+          <Card>
+            <h5 className="font-medium text-gray-900 dark:text-white mb-3">
+              Top Matching Jobs ({matchedJobs.filter(j => j.calculatedScore > 0).length} found)
+            </h5>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 max-h-[500px] overflow-y-auto scrollbar-thin scrollbar-thumb-gray-300 dark:scrollbar-thumb-gray-600">
+              {matchedJobs
+                .filter(job => job.calculatedScore > 0)
+                .slice(0, 50)
+                .map((job, i) => (
+                  <div
+                    key={i}
+                    className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 border border-gray-200 dark:border-gray-600"
+                  >
+                    <div className="flex items-start justify-between mb-2">
+                      <div className="flex-1">
+                        <h6 className="font-semibold text-gray-900 dark:text-white text-sm mb-1">
+                          {job.title}
+                        </h6>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mb-1">
+                          <Building2 className="w-3 h-3 inline mr-1" />
+                          {job.company}
+                        </p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mb-2">
+                          <MapPin className="w-3 h-3 inline mr-1" />
+                          {job.location}
+                        </p>
+                      </div>
+                      <span className={cn('font-bold text-lg', getScoreColor(job.calculatedScore))}>
+                        {job.calculatedScore}%
+                      </span>
+                    </div>
+
+                    {job.matchingSkills && job.matchingSkills.length > 0 && (
+                      <div className="mb-2">
+                        <p className="text-xs text-green-600 dark:text-green-400 font-medium mb-1">
+                          ✓ You have:
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          {job.matchingSkills.slice(0, 3).map((s, j) => (
+                            <span
+                              key={j}
+                              className="px-2 py-0.5 bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 text-xs rounded"
+                            >
+                              {s}
+                            </span>
+                          ))}
+                          {job.matchingSkills.length > 3 && (
+                            <span className="text-xs text-gray-500">
+                            +{job.matchingSkills.length - 3} more
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {job.missingSkills && job.missingSkills.length > 0 && (
+                      <div>
+                        <p className="text-xs text-red-600 dark:text-red-400 font-medium mb-1">
+                          ✗ Need to learn:
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          {job.missingSkills.slice(0, 3).map((s, j) => (
+                            <span
+                              key={j}
+                              className="px-2 py-0.5 bg-red-100 text-red-700 dark:bg-red-900/20 dark:text-red-400 text-xs rounded"
+                            >
+                              {s}
+                            </span>
+                          ))}
+                          {job.missingSkills.length > 3 && (
+                            <span className="text-xs text-gray-500">
+                              +{job.missingSkills.length - 3} more
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+          </Card>
+        )}
+      </motion.div>
+    )}
 
           {activeTab === 'tools' && isHR && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-6">
